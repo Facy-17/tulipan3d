@@ -1,0 +1,678 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Tulipán 3D — Experiencia Viva</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;1,300&display=swap');
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    background: #0a0d08;
+    overflow: hidden;
+    font-family: 'Cormorant Garamond', serif;
+    cursor: grab;
+    user-select: none;
+  }
+  body.grabbing { cursor: grabbing; }
+
+  #canvas-container {
+    position: fixed;
+    inset: 0;
+    z-index: 1;
+  }
+
+  canvas { display: block; }
+
+  #ui {
+    position: fixed;
+    bottom: 32px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 10;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 1s ease;
+  }
+  #ui.visible { opacity: 1; }
+
+  #ui-hint {
+    color: rgba(255,220,180,0.55);
+    font-size: 13px;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    font-weight: 300;
+    font-style: italic;
+  }
+
+  #progress-bar-wrap {
+    width: 180px;
+    height: 2px;
+    background: rgba(255,255,255,0.08);
+    border-radius: 2px;
+    overflow: hidden;
+  }
+  #progress-bar {
+    height: 100%;
+    width: 0%;
+    background: linear-gradient(90deg, #e8a0b0, #ff6b8a);
+    transition: width 0.4s ease;
+    border-radius: 2px;
+  }
+
+  #title-overlay {
+    position: fixed;
+    top: 28px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 10;
+    text-align: center;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 1.5s ease;
+  }
+  #title-overlay.visible { opacity: 1; }
+  #title-overlay h1 {
+    color: rgba(255, 200, 180, 0.75);
+    font-size: 22px;
+    font-weight: 300;
+    font-style: italic;
+    letter-spacing: 0.3em;
+    text-transform: uppercase;
+  }
+
+  #loading-screen {
+    position: fixed;
+    inset: 0;
+    background: #080b06;
+    z-index: 100;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-direction: column;
+    gap: 16px;
+    transition: opacity 1.5s ease;
+  }
+  #loading-screen.fade { opacity: 0; pointer-events: none; }
+  #loading-screen span {
+    color: rgba(255,200,160,0.6);
+    font-size: 14px;
+    letter-spacing: 0.25em;
+    font-style: italic;
+    text-transform: uppercase;
+    font-weight: 300;
+  }
+  .loader-dot {
+    width: 6px; height: 6px;
+    border-radius: 50%;
+    background: rgba(255,180,140,0.5);
+    animation: pulse 1.2s ease-in-out infinite;
+    display: inline-block;
+    margin: 0 3px;
+  }
+  .loader-dot:nth-child(2) { animation-delay: 0.2s; }
+  .loader-dot:nth-child(3) { animation-delay: 0.4s; }
+  @keyframes pulse {
+    0%,100% { transform: scale(1); opacity: 0.4; }
+    50% { transform: scale(1.5); opacity: 1; }
+  }
+</style>
+</head>
+<body>
+
+<div id="loading-screen">
+  <span>Germinando</span>
+  <div>
+    <span class="loader-dot"></span>
+    <span class="loader-dot"></span>
+    <span class="loader-dot"></span>
+  </div>
+</div>
+
+<div id="canvas-container"></div>
+
+<div id="title-overlay">
+  <h1>Tulipa</h1>
+</div>
+
+<div id="ui">
+  <div id="progress-bar-wrap"><div id="progress-bar"></div></div>
+  <div id="ui-hint">Arrastra para rotar · Scroll para zoom</div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(function() {
+
+  // ─── Scene Setup ───────────────────────────────────────────────────────────
+  const container = document.getElementById('canvas-container');
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.2;
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(45, window.innerWidth/window.innerHeight, 0.01, 100);
+  camera.position.set(0, 3, 7);
+  camera.lookAt(0, 2, 0);
+
+  // ─── Background Environment ────────────────────────────────────────────────
+  // Deep rich gradient background via fog + sky sphere
+  const skyGeo = new THREE.SphereGeometry(40, 32, 32);
+  const skyMat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    uniforms: {
+      topColor:    { value: new THREE.Color(0x0a1508) },
+      bottomColor: { value: new THREE.Color(0x1a0a10) },
+      midColor:    { value: new THREE.Color(0x0d1a12) },
+    },
+    vertexShader: `
+      varying vec3 vPos;
+      void main() {
+        vPos = position;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 topColor, bottomColor, midColor;
+      varying vec3 vPos;
+      void main() {
+        float t = (vPos.y + 40.0) / 80.0;
+        vec3 col = mix(bottomColor, midColor, smoothstep(0.0, 0.4, t));
+        col = mix(col, topColor, smoothstep(0.4, 1.0, t));
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `
+  });
+  scene.add(new THREE.Mesh(skyGeo, skyMat));
+
+  // ─── Lights ─────────────────────────────────────────────────────────────────
+  const ambient = new THREE.AmbientLight(0x1a2010, 0.8);
+  scene.add(ambient);
+
+  const sun = new THREE.DirectionalLight(0xfff0d0, 2.5);
+  sun.position.set(3, 8, 4);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.camera.near = 0.1;
+  sun.shadow.camera.far = 30;
+  sun.shadow.camera.left = -5; sun.shadow.camera.right = 5;
+  sun.shadow.camera.top = 10; sun.shadow.camera.bottom = -5;
+  scene.add(sun);
+
+  const fillLight = new THREE.PointLight(0x80c0ff, 0.6, 15);
+  fillLight.position.set(-3, 4, 3);
+  scene.add(fillLight);
+
+  const pinkLight = new THREE.PointLight(0xff6080, 0.8, 10);
+  pinkLight.position.set(1, 5, 2);
+  scene.add(pinkLight);
+
+  const groundGlow = new THREE.PointLight(0x203a15, 1.2, 8);
+  groundGlow.position.set(0, 0.3, 0);
+  scene.add(groundGlow);
+
+  // ─── Ground ─────────────────────────────────────────────────────────────────
+  const groundGeo = new THREE.CylinderGeometry(3.5, 3.5, 0.08, 64);
+  const groundMat = new THREE.MeshStandardMaterial({
+    color: 0x0d1a0a,
+    roughness: 0.95,
+    metalness: 0.0,
+  });
+  const ground = new THREE.Mesh(groundGeo, groundMat);
+  ground.position.y = -0.04;
+  ground.receiveShadow = true;
+  scene.add(ground);
+
+  // Soil texture via small bumpy sphere caps scattered
+  for (let i = 0; i < 80; i++) {
+    const r = Math.random() * 2.8;
+    const a = Math.random() * Math.PI * 2;
+    const sg = new THREE.SphereGeometry(0.012 + Math.random() * 0.025, 5, 5);
+    const sm = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(0.05 + Math.random()*0.04, 0.09 + Math.random()*0.04, 0.03),
+      roughness: 1
+    });
+    const sp = new THREE.Mesh(sg, sm);
+    sp.position.set(Math.cos(a)*r, 0.01, Math.sin(a)*r);
+    scene.add(sp);
+  }
+
+  // ─── Particles (Bokeh / floating dust) ──────────────────────────────────────
+  const particleCount = 280;
+  const pGeo = new THREE.BufferGeometry();
+  const pPos = new Float32Array(particleCount * 3);
+  const pSizes = new Float32Array(particleCount);
+  const pPhases = new Float32Array(particleCount);
+  for (let i = 0; i < particleCount; i++) {
+    const r = 1.5 + Math.random() * 3;
+    const a = Math.random() * Math.PI * 2;
+    pPos[i*3]   = Math.cos(a) * r;
+    pPos[i*3+1] = Math.random() * 6;
+    pPos[i*3+2] = Math.sin(a) * r;
+    pSizes[i]   = 2 + Math.random() * 4;
+    pPhases[i]  = Math.random() * Math.PI * 2;
+  }
+  pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+  pGeo.setAttribute('size', new THREE.BufferAttribute(pSizes, 1));
+  pGeo.setAttribute('phase', new THREE.BufferAttribute(pPhases, 1));
+
+  const pMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    uniforms: {
+      time:    { value: 0 },
+      color:   { value: new THREE.Color(0xffddbb) },
+    },
+    vertexShader: `
+      attribute float size;
+      attribute float phase;
+      uniform float time;
+      varying float vAlpha;
+      void main() {
+        vec3 pos = position;
+        pos.y += sin(time * 0.4 + phase) * 0.15;
+        pos.x += cos(time * 0.3 + phase) * 0.08;
+        vAlpha = 0.15 + 0.2 * sin(time * 0.5 + phase + 1.0);
+        vec4 mvPos = modelViewMatrix * vec4(pos, 1.0);
+        gl_PointSize = size * (300.0 / -mvPos.z);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 color;
+      varying float vAlpha;
+      void main() {
+        float d = length(gl_PointCoord - vec2(0.5));
+        if (d > 0.5) discard;
+        float alpha = smoothstep(0.5, 0.1, d) * vAlpha;
+        gl_FragColor = vec4(color, alpha);
+      }
+    `
+  });
+  const particles = new THREE.Points(pGeo, pMat);
+  scene.add(particles);
+
+  // ─── Tulip Construction ─────────────────────────────────────────────────────
+  const tulipGroup = new THREE.Group();
+  scene.add(tulipGroup);
+
+  // STEM
+  const STEM_HEIGHT = 2.8;
+  const stemCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0, 0),
+    new THREE.Vector3(0.04, STEM_HEIGHT*0.25, 0.02),
+    new THREE.Vector3(-0.03, STEM_HEIGHT*0.5, -0.02),
+    new THREE.Vector3(0.05, STEM_HEIGHT*0.75, 0.01),
+    new THREE.Vector3(0, STEM_HEIGHT, 0),
+  ]);
+  const stemGeo = new THREE.TubeGeometry(stemCurve, 60, 0.055, 10, false);
+  const stemMat = new THREE.MeshStandardMaterial({
+    color: 0x2d5a1e,
+    roughness: 0.75,
+    metalness: 0.05,
+  });
+  const stem = new THREE.Mesh(stemGeo, stemMat);
+  stem.castShadow = true;
+  tulipGroup.add(stem);
+
+  // LEAVES — 2 large tulip leaves
+  function makeTulipLeaf(side, height, angle) {
+    const leafCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, height, 0),
+      new THREE.Vector3(side * 0.3, height + 0.25, 0.05),
+      new THREE.Vector3(side * 0.55, height + 0.6, 0.02),
+      new THREE.Vector3(side * 0.6, height + 1.1, -0.03),
+      new THREE.Vector3(side * 0.45, height + 1.5, -0.05),
+    ]);
+
+    const shape = new THREE.Shape();
+    shape.moveTo(0, 0);
+    shape.bezierCurveTo(0.04, 0.1, 0.08, 0.5, 0.04, 1);
+    shape.bezierCurveTo(0.0, 1.4, -0.04, 1.4, -0.04, 1);
+    shape.bezierCurveTo(-0.08, 0.5, -0.04, 0.1, 0, 0);
+
+    const leafPoints = leafCurve.getPoints(30);
+    const leafShape = [];
+    for (let i = 0; i < leafPoints.length; i++) {
+      const t = i / (leafPoints.length - 1);
+      const width = 0.18 * Math.sin(Math.PI * t) * (1 - t * 0.3);
+      leafShape.push([width, 0]);
+    }
+
+    // Use LatheGeometry approach - custom mesh
+    const segments = 24;
+    const positions = [];
+    const normals = [];
+    const uvs = [];
+    const indices = [];
+
+    const pts = leafCurve.getPoints(segments);
+    const frames = leafCurve.computeFrenetFrames(segments, false);
+
+    for (let i = 0; i <= segments; i++) {
+      const t = i / segments;
+      const w = 0.22 * Math.sin(Math.PI * t) * (1 - t * 0.2);
+      const pt = pts[i];
+      const N = frames.normals[i];
+      const B = frames.binormals[i];
+
+      for (let j = 0; j <= 4; j++) {
+        const s = (j / 4) * 2 - 1;
+        const curve = 1 - s * s;
+        const px = pt.x + N.x * s * w + B.x * curve * 0.05;
+        const py = pt.y + N.y * s * w + B.y * curve * 0.05;
+        const pz = pt.z + N.z * s * w + B.z * curve * 0.05;
+        positions.push(px, py, pz);
+        normals.push(B.x, B.y, B.z);
+        uvs.push(j / 4, t);
+      }
+    }
+    for (let i = 0; i < segments; i++) {
+      for (let j = 0; j < 4; j++) {
+        const a = i * 5 + j;
+        const b = a + 5;
+        indices.push(a, b, a+1, a+1, b, b+1);
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3));
+    geo.setAttribute('normal',   new THREE.BufferAttribute(new Float32Array(normals), 3));
+    geo.setAttribute('uv',       new THREE.BufferAttribute(new Float32Array(uvs), 2));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0x2e6b1a,
+      roughness: 0.6,
+      metalness: 0.04,
+      side: THREE.DoubleSide,
+    });
+    const leaf = new THREE.Mesh(geo, mat);
+    leaf.castShadow = true;
+    leaf.rotation.y = angle;
+    return leaf;
+  }
+
+  const leaf1 = makeTulipLeaf(1, STEM_HEIGHT * 0.28, 0.2);
+  const leaf2 = makeTulipLeaf(-1, STEM_HEIGHT * 0.45, -0.4);
+  tulipGroup.add(leaf1, leaf2);
+
+  // PETALS — 6 tulip petals
+  function makePetal(index, totalPetals) {
+    const angle = (index / totalPetals) * Math.PI * 2;
+    const isOuter = index < 3;
+
+    const shape = new THREE.Shape();
+    shape.moveTo(0, 0);
+    shape.bezierCurveTo( 0.12, 0.2,  0.20, 0.6,  0.18, 1.0);
+    shape.bezierCurveTo( 0.15, 1.35, 0.08, 1.55, 0.0,  1.6);
+    shape.bezierCurveTo(-0.08, 1.55,-0.15, 1.35,-0.18, 1.0);
+    shape.bezierCurveTo(-0.20, 0.6, -0.12, 0.2,   0.0,  0.0);
+
+    const extSettings = {
+      depth: 0.01,
+      bevelEnabled: false,
+      steps: 1,
+    };
+
+    // Build petal as parametric surface for natural curvature
+    const segs = 20;
+    const positions = [];
+    const normsArr = [];
+    const uvsArr = [];
+    const idxArr = [];
+
+    const petalLength = isOuter ? 1.55 : 1.65;
+    const petalWidth  = isOuter ? 0.42 : 0.38;
+
+    for (let row = 0; row <= segs; row++) {
+      const tv = row / segs; // 0=base, 1=tip
+      for (let col = 0; col <= segs; col++) {
+        const tu = (col / segs) * 2 - 1; // -1 to 1 width
+
+        // Width envelope: wide at middle, narrow at base/tip
+        const widthFactor = Math.sin(Math.PI * tv) * (1 - tv * 0.15);
+        const x = tu * petalWidth * widthFactor;
+        const y = tv * petalLength;
+
+        // Cup / bowl curvature
+        const cup = (1 - tv) * (1 - Math.abs(tu)) * 0.18;
+        const curl = tv > 0.75 ? (tv - 0.75) * 1.2 * (1 - Math.abs(tu)) * 0.25 : 0;
+        const z = cup + curl - tu * tu * 0.06;
+
+        // Veins / surface texture
+        const vein = Math.sin(tu * Math.PI * 5) * 0.003 * tv;
+
+        positions.push(x, y, z + vein);
+        normsArr.push(0, 0, 1);
+        uvsArr.push((tu + 1) * 0.5, tv);
+      }
+    }
+    for (let r = 0; r < segs; r++) {
+      for (let c = 0; c < segs; c++) {
+        const a = r * (segs+1) + c;
+        const b = a + (segs+1);
+        idxArr.push(a, b, a+1, a+1, b, b+1);
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3));
+    geo.setAttribute('normal',   new THREE.BufferAttribute(new Float32Array(normsArr), 3));
+    geo.setAttribute('uv',       new THREE.BufferAttribute(new Float32Array(uvsArr), 2));
+    geo.setIndex(idxArr);
+    geo.computeVertexNormals();
+
+    // Petal color — red/pink tulip with natural variation
+    const hue = 0.95 + (index * 0.01);
+    const sat = 0.7 + Math.random() * 0.15;
+    const col = new THREE.Color().setHSL(hue % 1, sat, 0.42 + index * 0.012);
+
+    const mat = new THREE.MeshStandardMaterial({
+      color: col,
+      roughness: 0.35,
+      metalness: 0.08,
+      side: THREE.DoubleSide,
+      transparent: false,
+    });
+
+    const petal = new THREE.Mesh(geo, mat);
+    petal.castShadow = true;
+    petal.receiveShadow = false;
+
+    // Position: rotate around Y, tilt outward
+    const petalGroup = new THREE.Group();
+    petalGroup.add(petal);
+    petalGroup.rotation.y = angle + (isOuter ? 0 : Math.PI / totalPetals);
+    petalGroup.position.y = STEM_HEIGHT;
+
+    // Store for animation
+    petal.userData = { isOuter, baseAngleX: isOuter ? 0.22 : 0.18, angle };
+
+    return { group: petalGroup, mesh: petal, isOuter };
+  }
+
+  const petalData = [];
+  for (let i = 0; i < 6; i++) {
+    const pd = makePetal(i, 6);
+    tulipGroup.add(pd.group);
+    petalData.push(pd);
+  }
+
+  // STAMEN (center)
+  const stamenGeo = new THREE.CylinderGeometry(0.018, 0.025, 0.4, 8);
+  const stamenMat = new THREE.MeshStandardMaterial({ color: 0xf5e040, roughness: 0.7 });
+  const stamen = new THREE.Mesh(stamenGeo, stamenMat);
+  stamen.position.set(0, STEM_HEIGHT + 0.22, 0);
+  tulipGroup.add(stamen);
+
+  // Anthers (pollen tips)
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const ag = new THREE.SphereGeometry(0.022, 8, 8);
+    const am = new THREE.MeshStandardMaterial({ color: 0xe8c020, roughness: 0.5, metalness: 0.1 });
+    const anther = new THREE.Mesh(ag, am);
+    const r = 0.07;
+    anther.position.set(Math.cos(a)*r, STEM_HEIGHT + 0.42, Math.sin(a)*r);
+    tulipGroup.add(anther);
+  }
+
+  // ─── Orbit Controls (manual, no import needed) ───────────────────────────────
+  let isDragging = false;
+  let prevMouse = { x: 0, y: 0 };
+  let theta = 0;
+  let phi = 0.3;
+  let targetTheta = 0;
+  let targetPhi = 0.3;
+  let camRadius = 7;
+  let targetRadius = 7;
+
+  function onMouseDown(e) {
+    isDragging = true;
+    document.body.classList.add('grabbing');
+    prevMouse.x = e.clientX || (e.touches && e.touches[0].clientX) || 0;
+    prevMouse.y = e.clientY || (e.touches && e.touches[0].clientY) || 0;
+  }
+  function onMouseMove(e) {
+    if (!isDragging) return;
+    const cx = e.clientX || (e.touches && e.touches[0].clientX) || 0;
+    const cy = e.clientY || (e.touches && e.touches[0].clientY) || 0;
+    const dx = cx - prevMouse.x;
+    const dy = cy - prevMouse.y;
+    targetTheta -= dx * 0.005;
+    targetPhi   = Math.max(0.05, Math.min(Math.PI * 0.48, targetPhi + dy * 0.004));
+    prevMouse.x = cx;
+    prevMouse.y = cy;
+  }
+  function onMouseUp() {
+    isDragging = false;
+    document.body.classList.remove('grabbing');
+  }
+  function onWheel(e) {
+    targetRadius = Math.max(2.5, Math.min(14, targetRadius + e.deltaY * 0.01));
+  }
+
+  renderer.domElement.addEventListener('mousedown', onMouseDown);
+  renderer.domElement.addEventListener('touchstart', e => onMouseDown(e.touches[0]));
+  window.addEventListener('mousemove', onMouseMove);
+  window.addEventListener('touchmove', e => { e.preventDefault(); onMouseMove(e); }, { passive: false });
+  window.addEventListener('mouseup', onMouseUp);
+  window.addEventListener('touchend', onMouseUp);
+  renderer.domElement.addEventListener('wheel', onWheel, { passive: true });
+
+  // ─── Animation State ─────────────────────────────────────────────────────────
+  let growProgress = 0;   // 0 → 1 overall growth
+  let clock = { t: 0 };
+
+  const ui       = document.getElementById('ui');
+  const titleEl  = document.getElementById('title-overlay');
+  const progBar  = document.getElementById('progress-bar');
+  const loading  = document.getElementById('loading-screen');
+
+  // ─── Render Loop ─────────────────────────────────────────────────────────────
+  let startTime = null;
+  const GROW_DURATION = 5500; // ms for full bloom
+
+  function animate(ts) {
+    requestAnimationFrame(animate);
+
+    if (!startTime) startTime = ts;
+    const elapsed = ts - startTime;
+    const dt = (ts - (animate._prev || ts)) * 0.001;
+    animate._prev = ts;
+    clock.t += dt;
+
+    // Remove loading screen after 0.8s
+    if (elapsed > 800 && !loading._fading) {
+      loading._fading = true;
+      loading.classList.add('fade');
+      setTimeout(() => { loading.style.display = 'none'; }, 1500);
+    }
+
+    // Growth progress
+    growProgress = Math.min(1, elapsed / GROW_DURATION);
+    progBar.style.width = (growProgress * 100) + '%';
+
+    // Show UI after loading fade
+    if (elapsed > 1200) { ui.classList.add('visible'); titleEl.classList.add('visible'); }
+
+    // ── Tulip Growth ──
+    // Stem grows upward
+    const stemScale = Math.min(1, growProgress * 1.5);
+    tulipGroup.scale.y = stemScale;
+    tulipGroup.scale.x = 0.1 + stemScale * 0.9;
+    tulipGroup.scale.z = 0.1 + stemScale * 0.9;
+
+    // Petals open after stem is ~60% grown
+    const petalProgress = Math.max(0, (growProgress - 0.45) / 0.55);
+    const openAngle     = petalProgress * (Math.PI * 0.38); // max open angle
+
+    // Gentle sway
+    const swayX = Math.sin(clock.t * 0.5) * 0.018 * (0.3 + growProgress * 0.7);
+    const swayZ = Math.cos(clock.t * 0.38) * 0.012 * (0.3 + growProgress * 0.7);
+    tulipGroup.rotation.x = swayX;
+    tulipGroup.rotation.z = swayZ;
+    tulipGroup.rotation.y = clock.t * 0.08; // very slow auto-rotate
+
+    // Petals
+    petalData.forEach((pd, i) => {
+      const petalAngleX = pd.mesh.userData.baseAngleX + openAngle * (pd.isOuter ? 1.0 : 0.85);
+      pd.mesh.rotation.x = petalAngleX;
+
+      // Petal subtle wobble when fully open
+      if (petalProgress > 0.9) {
+        const wobble = Math.sin(clock.t * 1.2 + i * 1.1) * 0.012;
+        pd.mesh.rotation.x = petalAngleX + wobble;
+      }
+    });
+
+    // Stamen visibility
+    stamen.visible = stemScale > 0.5;
+
+    // ── Lights animation ──
+    pinkLight.intensity = 0.5 + Math.sin(clock.t * 0.7) * 0.25;
+    fillLight.position.x = Math.sin(clock.t * 0.3) * 3;
+    fillLight.position.z = Math.cos(clock.t * 0.3) * 3;
+
+    // ── Particles ──
+    pMat.uniforms.time.value = clock.t;
+
+    // ── Camera Orbit ──
+    theta += (targetTheta - theta) * 0.08;
+    phi    += (targetPhi   - phi)   * 0.08;
+    camRadius += (targetRadius - camRadius) * 0.06;
+
+    const cx = camRadius * Math.sin(theta) * Math.cos(phi);
+    const cy = camRadius * Math.sin(phi) + 1.5;
+    const cz = camRadius * Math.cos(theta) * Math.cos(phi);
+    camera.position.set(cx, cy, cz);
+    camera.lookAt(0, STEM_HEIGHT * 0.55, 0);
+
+    renderer.render(scene, camera);
+  }
+
+  requestAnimationFrame(animate);
+
+  // ─── Resize ──────────────────────────────────────────────────────────────────
+  window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+
+})();
+</script>
+</body>
+</html>
